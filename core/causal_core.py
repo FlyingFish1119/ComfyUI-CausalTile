@@ -289,6 +289,23 @@ def sample_latent(model,
     )
 
 
+def pad_latent_hw(latent: torch.Tensor, pad_right: int, pad_bottom: int) -> torch.Tensor:
+    """在右、下补边。
+
+    replicate 模式要求的 pad 值个数随张量维度变化：4D [B,C,H,W] 给 4 个值即可，
+    5D 视频 latent [B,C,T,H,W] 必须给满 6 个值。只给 4 个会直接抛
+    NotImplementedError: Only 2D, 3D, 4D, 5D padding with non-constant padding are supported for now
+    """
+    ndim = latent.ndim
+    if ndim < 3:
+        raise ValueError(
+            f"CausalTile: latent 至少要是 3 维（[C,H,W] / [B,C,H,W] / [B,C,T,H,W]），"
+            f"实际拿到 {ndim} 维 {tuple(latent.shape)}"
+        )
+    pad = (0, pad_right, 0, pad_bottom) + (0, 0) * max(0, ndim - 4)
+    return F.pad(latent, pad, mode="replicate")
+
+
 def fit_latent_to_plan(latent: torch.Tensor, expect_h: int, expect_w: int) -> torch.Tensor:
     """把外部编码好的 latent 对齐到画布需要的尺寸：不够在右、下补边，多了裁掉。"""
     h, w = int(latent.shape[-2]), int(latent.shape[-1])
@@ -298,11 +315,11 @@ def fit_latent_to_plan(latent: torch.Tensor, expect_h: int, expect_w: int) -> to
     pad_bottom = max(0, expect_h - h)
     if pad_right or pad_bottom:
         print(
-            f"[CausalTile] latent {w}x{h} 比画布 {expect_w}x{expect_h} 小，"
+            f"[CausalTile] latent {tuple(latent.shape)} 比画布 {expect_w}x{expect_h} 小，"
             f"在右、下补 {pad_right}x{pad_bottom} 个 latent 像素",
             flush=True,
         )
-        latent = F.pad(latent, (0, pad_right, 0, pad_bottom), mode="replicate")
+        latent = pad_latent_hw(latent, pad_right, pad_bottom)
     elif w > expect_w or h > expect_h:
         print(
             f"[CausalTile] latent {w}x{h} 比画布 {expect_w}x{expect_h} 大，裁掉多余部分",
