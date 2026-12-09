@@ -136,6 +136,19 @@ git clone https://github.com/FlyingFish1119/ComfyUI-CausalTile.git
 - **`noise_mask_feather` (`INT`，默认 `16`，范围 `0 ~ 256`，步长 `4`)**：送入采样器的 `denoise_mask` 在左、上交界处的线性过渡宽度（单位为图像像素）。
   > `feather` 与 `noise_mask_feather` 在内部均会除以 VAE 压缩倍数转换为 Latent 像素，并与 `min(overlap_x, overlap_y) // compression` 取较小值（即实际生效的羽化宽度不会超过重叠区宽度，避免侵入基础块内部留下未重绘条带）。若需增大羽化过渡范围，需同步调大 `CausalTile 拆图` 中的 `overlap_ratio`。
 
+### 4. `CausalTile 分块重绘（高级）` (`CausalTileDetailerAdvanced`)
+
+基于 ComfyUI `KSamplerAdvanced`（K采样器（高级））的逐块重绘节点。分块顺序、视野裁剪、提示词缓存、单向羽化遮罩与贴回逻辑与 `CausalTile 分块重绘` 完全一致，仅将采样控制替换为高级采样器参数（固定按完整噪声表 `denoise = 1.0` 截取步数区间）：
+
+- **`add_noise` (`enable` / `disable`，默认 `enable`)**：是否向当前块注入随机噪声；设为 `disable` 时不加噪（适合串联多段采样接力）。
+- **`noise_seed` (`INT`，默认 `0`)**：基础随机种子，第 `k` 块实际使用的种子为 `noise_seed + k`。
+- **`start_at_step` (`INT`，默认 `0`)**：内部块（`row > 0` 且 `col > 0`）的起始采样步数。
+- **`first_start_step` (`INT`，默认 `-1`)**：首块 `(0, 0)` 的起始采样步数；设为 `-1` 时跟随 `start_at_step`。
+- **`edge_start_step` (`INT`，默认 `-1`)**：首行块（`row == 0, col > 0`）与首列块（`row > 0, col == 0`）的起始采样步数；设为 `-1` 时跟随 `start_at_step`。
+- **`end_at_step` (`INT`，默认 `10000`)**：结束采样步数（大于等于 `steps` 时执行至最后一步）。
+- **`return_with_leftover_noise` (`disable` / `enable`，默认 `disable`)**：是否在提前截断采样时保留残余噪声；`disable` 表示强制完整去噪（`force_full_denoise = True`），`enable` 表示保留残余噪声以便交给下游采样器继续去噪。
+- 其余参数（`latent`、`tile_plan`、`model`、`clip`、`negative_prompt`、`steps`、`cfg`、`sampler_name`、`scheduler`、`feather`、`noise_mask_feather`）含义与 `CausalTile 分块重绘` 相同。
+
 ### 附：LLM 局部提示词反推节点
 
 仓库内另包含两个辅助节点 `LLM Model Loader` 与 `LLM Image To Prompt`（见 `workflow/CausalTile.json`）。可接入 OpenAI 兼容格式的多模态接口，将 `CausalTile 拆图` 输出的 `tile_images` 并发发送给模型反推各块的局部提示词列表，再传入 `CausalTile 设置提示词`。不使用分块独立提示词时无需连接。

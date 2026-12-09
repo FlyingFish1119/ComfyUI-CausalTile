@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import List, Tuple
+from typing import Callable, List, Optional, Tuple
 
 import torch
 import torch.nn.functional as F
@@ -258,13 +258,22 @@ def sample_latent(model,
                   cfg: float,
                   sampler_name: str,
                   scheduler: str,
-                  denoise: float) -> torch.Tensor:
+                  denoise: float = 1.0,
+                  disable_noise: bool = False,
+                  start_step: Optional[int] = None,
+                  last_step: Optional[int] = None,
+                  force_full_denoise: bool = False) -> torch.Tensor:
     samples = latent["samples"]
     noise_mask = latent.get("noise_mask")
     if noise_mask is not None:
         noise_mask = noise_mask.to(device=samples.device, dtype=samples.dtype)
 
-    noise = comfy.sample.prepare_noise(samples, int(seed) & MAX_SEED, None)
+    if disable_noise:
+        empty_fn = getattr(comfy.sample, "prepare_empty_noise", None)
+        noise = empty_fn(samples) if callable(empty_fn) else torch.zeros_like(samples, device="cpu")
+    else:
+        noise = comfy.sample.prepare_noise(samples, int(seed) & MAX_SEED, None)
+
     sampler = comfy.samplers.KSampler(
         model,
         steps=int(steps),
@@ -283,6 +292,9 @@ def sample_latent(model,
         negative,
         cfg=float(cfg),
         latent_image=samples,
+        start_step=start_step,
+        last_step=last_step,
+        force_full_denoise=force_full_denoise,
         denoise_mask=noise_mask,
         callback=callback,
         seed=int(seed) & MAX_SEED,
@@ -328,25 +340,14 @@ def fit_latent_to_plan(latent: torch.Tensor, expect_h: int, expect_w: int) -> to
     return latent[..., :expect_h, :expect_w].contiguous()
 
 
-def run_causal_detail(latent_canvas: torch.Tensor,
-                      plan: CausalTilePlan,
-                      model,
-                      clip,
-                      negative_prompt,
-                      seed: int,
-                      steps: int,
-                      cfg: float,
-                      sampler_name: str,
-                      scheduler: str,
-                      denoise: float,
-                      first_denoise: float,
-                      edge_denoise: float,
-                      feather: int,
-                      noise_mask_feather: int) -> torch.Tensor:
-    """按行优先顺序逐块采样，全程在传入的 latent 画布上裁剪与贴回。
-
-    编码这一步交给外部节点，压缩倍数由 plan 带进来（来自拆图时探测的 vae），这里只照着它切坐标。
-    """
+def _run_causal_loop(latent_canvas: torch.Tensor,
+                     plan: CausalTilePlan,
+                     clip,
+                     negative_prompt,
+                     feather: int,
+                     noise_mask_feather: int,
+                     sample_tile_fn: Callable[[CausalTile, dict, object, object], Tuple[torch.Tensor, str]]) -> torch.Tensor:
+    """按行优先顺序逐块裁剪、采样并加权贴回的主循环骨架，具体采样策略由 sample_tile_fn 注入。"""
     compression = int(getattr(plan, "align", ALIGN))
 
     expect_h = plan.pad_height // compression
@@ -367,7 +368,8 @@ def run_causal_detail(latent_canvas: torch.Tensor,
         flush=True,
     )
     _mem("进入 detailer")
-    torch.cuda.reset_peak_memory_stats()
+    if torch.cuda.is_available():
+        torch.cuda.reset_peak_memory_stats()
 
     def crop(tensor, lx1, ly1, lx2, ly2):
         # latent 可能是 4 维 [B, C, H, W]，也可能是视频式的 5 维 [B, C, T, H, W]，都按末尾两维切
@@ -389,14 +391,6 @@ def run_causal_detail(latent_canvas: torch.Tensor,
 
     for tile in plan.tiles:
         tile_started = time.perf_counter()
-        # 首块无上下文、首行首列只有半边上下文，各自可用独立的 denoise
-        if tile.index == 0:
-            tile_denoise = first_denoise if first_denoise >= 0 else denoise
-        elif tile.row == 0 or tile.col == 0:
-            tile_denoise = edge_denoise if edge_denoise >= 0 else denoise
-        else:
-            tile_denoise = denoise
-
         yx1, yy1, yx2, yy2 = tile.view_box
         gx1, gy1, _, _ = tile.paint_box
 
@@ -413,11 +407,7 @@ def run_causal_detail(latent_canvas: torch.Tensor,
         }
 
         pos = _positive(tile.prompt)
-        sampled = sample_latent(
-            model, pos, negative, latent,
-            int(seed) + tile.index,
-            steps, cfg, sampler_name, scheduler, tile_denoise,
-        )
+        sampled, sample_desc = sample_tile_fn(tile, latent, pos, negative)
 
         base = crop(latent_canvas, lx1, ly1, lx2, ly2)
         sampled = sampled.to(device=base.device, dtype=base.dtype)
@@ -431,7 +421,7 @@ def run_causal_detail(latent_canvas: torch.Tensor,
         eta = elapsed / done * (total_tiles - done)
         print(
             f"[CausalTile] 块 {done}/{total_tiles} ({tile.row},{tile.col}) 完成，"
-            f"view {lw}x{lh} latent，denoise {tile_denoise:.2f}，"
+            f"view {lw}x{lh} latent，{sample_desc}，"
             f"本块 {time.perf_counter() - tile_started:.1f}s，"
             f"累计 {elapsed:.0f}s，预计剩余 {eta:.0f}s",
             flush=True,
@@ -446,3 +436,104 @@ def run_causal_detail(latent_canvas: torch.Tensor,
     print(f"[CausalTile] latent {tuple(latent_canvas.shape)} 合成完成，交由外部节点解码")
     _mem("全部块结束")
     return latent_canvas
+
+
+def run_causal_detail(latent_canvas: torch.Tensor,
+                      plan: CausalTilePlan,
+                      model,
+                      clip,
+                      negative_prompt,
+                      seed: int,
+                      steps: int,
+                      cfg: float,
+                      sampler_name: str,
+                      scheduler: str,
+                      denoise: float,
+                      first_denoise: float,
+                      edge_denoise: float,
+                      feather: int,
+                      noise_mask_feather: int) -> torch.Tensor:
+    """按行优先顺序逐块采样（基础 KSampler），全程在传入的 latent 画布上裁剪与贴回。
+
+    编码这一步交给外部节点，压缩倍数由 plan 带进来（来自拆图时探测的 vae），这里只照着它切坐标。
+    """
+    def _sample_tile(tile: CausalTile, latent: dict, pos, negative):
+        # 首块无上下文、首行首列只有半边上下文，各自可用独立的 denoise
+        if tile.index == 0:
+            tile_denoise = first_denoise if first_denoise >= 0 else denoise
+        elif tile.row == 0 or tile.col == 0:
+            tile_denoise = edge_denoise if edge_denoise >= 0 else denoise
+        else:
+            tile_denoise = denoise
+
+        sampled = sample_latent(
+            model, pos, negative, latent,
+            int(seed) + tile.index,
+            steps, cfg, sampler_name, scheduler, tile_denoise,
+        )
+        return sampled, f"denoise {tile_denoise:.2f}"
+
+    return _run_causal_loop(
+        latent_canvas=latent_canvas,
+        plan=plan,
+        clip=clip,
+        negative_prompt=negative_prompt,
+        feather=feather,
+        noise_mask_feather=noise_mask_feather,
+        sample_tile_fn=_sample_tile,
+    )
+
+
+def run_causal_detail_advanced(latent_canvas: torch.Tensor,
+                               plan: CausalTilePlan,
+                               model,
+                               clip,
+                               negative_prompt,
+                               add_noise: str,
+                               noise_seed: int,
+                               steps: int,
+                               cfg: float,
+                               sampler_name: str,
+                               scheduler: str,
+                               start_at_step: int,
+                               first_start_step: int,
+                               edge_start_step: int,
+                               end_at_step: int,
+                               return_with_leftover_noise: str,
+                               feather: int,
+                               noise_mask_feather: int) -> torch.Tensor:
+    """按行优先顺序逐块采样（KSamplerAdvanced），支持起止步数、加噪控制与残余噪声输出。"""
+    disable_noise = (add_noise == "disable")
+    force_full_denoise = (return_with_leftover_noise != "enable")
+    end_step = int(end_at_step)
+
+    def _sample_tile(tile: CausalTile, latent: dict, pos, negative):
+        # 首块无上下文、首行首列只有半边上下文，各自可用独立的起始步数
+        if tile.index == 0:
+            tile_start = int(first_start_step) if first_start_step >= 0 else int(start_at_step)
+        elif tile.row == 0 or tile.col == 0:
+            tile_start = int(edge_start_step) if edge_start_step >= 0 else int(start_at_step)
+        else:
+            tile_start = int(start_at_step)
+
+        sampled = sample_latent(
+            model, pos, negative, latent,
+            int(noise_seed) + tile.index,
+            steps, cfg, sampler_name, scheduler,
+            denoise=1.0,
+            disable_noise=disable_noise,
+            start_step=tile_start,
+            last_step=end_step,
+            force_full_denoise=force_full_denoise,
+        )
+        return sampled, f"step {tile_start}->{min(end_step, int(steps))}/{int(steps)}"
+
+    return _run_causal_loop(
+        latent_canvas=latent_canvas,
+        plan=plan,
+        clip=clip,
+        negative_prompt=negative_prompt,
+        feather=feather,
+        noise_mask_feather=noise_mask_feather,
+        sample_tile_fn=_sample_tile,
+    )
