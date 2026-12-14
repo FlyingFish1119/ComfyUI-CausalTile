@@ -15,12 +15,45 @@ DEFAULT_SYSTEM_PROMPT = """你是一名严格的局部图像提示词反推助�
 
 DEFAULT_USER_PROMPT = "Describe this image."
 
+DEFAULT_MULTI_SYSTEM_PROMPT = """你是一名图像提示词反推助手。
+
+你会同时收到多张图片，请综合分析这些图片中的视觉信息，并生成一条适用于图像生成模型的英文提示词。
+
+请准确提取主体特征、姿势动作、表情、服装与配饰、材质细节、环境背景、光影色调、画风和构图等可见元素，把多张图的信息融合成一段连贯自然的英文描述。不要输出分析过程、解释、引号、项目符号或负面提示词。"""
+
+DEFAULT_MULTI_USER_PROMPT = "Describe these images together as a single cohesive prompt."
+
 
 def first_or_single(value, default=None):
     """列表输入取第一个，单值原样返回。"""
     if isinstance(value, (list, tuple)):
         return value[0] if value else default
     return default if value is None else value
+
+
+def _resolve_llm_config(llm):
+    """解析并校验 LLM 连接配置，未指定模型时自动发现首项。"""
+    llm = first_or_single(llm) or {}
+    base_url = (llm.get("base_url") or "").strip()
+    api_key = (llm.get("api_key") or "").strip()
+    model = (llm.get("model") or "").strip()
+    extra_headers = llm.get("headers") or {}
+
+    if not base_url:
+        raise RuntimeError("base_url 是空的，在 LLM Model Loader 里填一个 OpenAI 兼容的接口地址。")
+    if not api_key:
+        raise RuntimeError(
+            "拿不到 api_key：可以直接填在节点里，也可以写 env:环境变量名，或设置 CAUSALTILE_API_KEY。"
+        )
+
+    if not model:
+        models = fetch_models(base_url, api_key, extra_headers=extra_headers)
+        if not models:
+            raise RuntimeError("没有指定模型，而且接口没有返回任何可用模型。")
+        model = models[0]
+        print(f"[CausalTile] 未指定模型，自动使用：{model}")
+
+    return base_url, api_key, model, extra_headers
 
 
 def flatten_images(value):
@@ -66,25 +99,7 @@ class LLMImageToPrompt:
     CATEGORY = "CausalTile"
 
     def run(self, llm, image, system_prompt, user_prompt, max_side, timeout=120, max_workers=4):
-        llm = first_or_single(llm) or {}
-        base_url = (llm.get("base_url") or "").strip()
-        api_key = (llm.get("api_key") or "").strip()
-        model = (llm.get("model") or "").strip()
-        extra_headers = llm.get("headers") or {}
-
-        if not base_url:
-            raise RuntimeError("base_url 是空的，在 LLM Model Loader 里填一个 OpenAI 兼容的接口地址。")
-        if not api_key:
-            raise RuntimeError(
-                "拿不到 api_key：可以直接填在节点里，也可以写 env:环境变量名，或设置 CAUSALTILE_API_KEY。"
-            )
-
-        if not model:
-            models = fetch_models(base_url, api_key, extra_headers=extra_headers)
-            if not models:
-                raise RuntimeError("没有指定模型，而且接口没有返回任何可用模型。")
-            model = models[0]
-            print(f"[CausalTile] 未指定模型，自动使用：{model}")
+        base_url, api_key, model, extra_headers = _resolve_llm_config(llm)
 
         images = flatten_images(image)
         if not images:
@@ -130,3 +145,70 @@ class LLMImageToPrompt:
             f"单请求超时 {timeout}s，耗时 {time.time() - started:.1f}s"
         )
         return (prompts,)
+
+
+class LLMMultiImageToPrompt:
+
+    DESCRIPTION = "接收图片列表或批次，将所有图片放进同一次请求里让 LLM 综合反推，只产出一条提示词。"
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "llm": ("CAUSALTILE_LLM",),
+                "image": ("IMAGE",),
+                "system_prompt": ("STRING", {"multiline": True, "default": DEFAULT_MULTI_SYSTEM_PROMPT}),
+                "user_prompt": ("STRING", {"multiline": True, "default": DEFAULT_MULTI_USER_PROMPT}),
+                "max_side": ("INT", {"default": 1024, "min": 64, "max": 8192}),
+                "timeout": ("INT", {"default": 120, "min": 1, "max": 86400, "step": 1}),
+            },
+        }
+
+    # 接收完整图片列表并在单次请求内合并反推成一条提示词
+    INPUT_IS_LIST = True
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("prompt",)
+    FUNCTION = "run"
+    CATEGORY = "CausalTile"
+
+    def run(self, llm, image, system_prompt, user_prompt, max_side, timeout=120):
+        base_url, api_key, model, extra_headers = _resolve_llm_config(llm)
+
+        images = flatten_images(image)
+        if not images:
+            raise RuntimeError("LLM Multi Image To Prompt：没有收到任何图片。")
+
+        system_text = (first_or_single(system_prompt, "") or "").strip()
+        user_text = (first_or_single(user_prompt, "") or "").strip() or DEFAULT_MULTI_USER_PROMPT
+        max_side = int(first_or_single(max_side, 1024) or 0)
+        timeout = int(first_or_single(timeout, 120) or 120)
+
+        content = [{"type": "text", "text": user_text}]
+        for item in images:
+            content.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": image_to_data_url(item, max_side)},
+                }
+            )
+
+        messages = []
+        if system_text:
+            messages.append({"role": "system", "content": system_text})
+        messages.append({"role": "user", "content": content})
+
+        started = time.time()
+        try:
+            text = chat_completion(
+                base_url, api_key, model, messages,
+                timeout=timeout, extra_headers=extra_headers,
+            )
+        except Exception as exc:
+            raise RuntimeError(f"多图联合反推失败（共 {len(images)} 张图）：{exc}") from exc
+
+        prompt = strip_code_fence(text)
+        print(
+            f"[CausalTile] LLM 多图联合反推完成：共 {len(images)} 张图，"
+            f"超时 {timeout}s，耗时 {time.time() - started:.1f}s"
+        )
+        return (prompt,)

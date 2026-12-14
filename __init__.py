@@ -1,7 +1,7 @@
 from .core.node_detailer import CausalTileDetailer, CausalTileDetailerAdvanced
 from .core.node_prompt import CausalTilePrompt
 from .core.node_split import CausalTileSplit
-from .llm.llm_image_to_prompt import LLMImageToPrompt
+from .llm.llm_image_to_prompt import LLMImageToPrompt, LLMMultiImageToPrompt
 from .llm.llm_model_loader import LLMModelLoader
 from .llm.server_routes import register_routes
 
@@ -12,6 +12,7 @@ NODE_CLASS_MAPPINGS = {
     "CausalTileDetailerAdvanced": CausalTileDetailerAdvanced,
     "LLMModelLoader": LLMModelLoader,
     "LLMImageToPrompt": LLMImageToPrompt,
+    "LLMMultiImageToPrompt": LLMMultiImageToPrompt,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -21,6 +22,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "CausalTileDetailerAdvanced": "CausalTile 分块重绘（高级）",
     "LLMModelLoader": "LLM Model Loader",
     "LLMImageToPrompt": "LLM Image To Prompt",
+    "LLMMultiImageToPrompt": "LLM Multi Image To Prompt",
 }
 
 WEB_DIRECTORY = "./web"
