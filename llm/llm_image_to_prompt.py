@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -147,21 +148,40 @@ class LLMImageToPrompt:
         return (prompts,)
 
 
+class _DynamicImageInputs(dict):
+    """对外只暴露 image_0 给前端初始化，同时对后端动态端口校验放行所有 image_N。"""
+
+    def __contains__(self, key):
+        return bool(isinstance(key, str) and re.fullmatch(r"image_\d+", key)) or super().__contains__(key)
+
+    def __getitem__(self, key):
+        if isinstance(key, str) and re.fullmatch(r"image_\d+", key) and not super().__contains__(key):
+            return ("IMAGE",)
+        return super().__getitem__(key)
+
+    def get(self, key, default=None):
+        if key in self:
+            return self[key]
+        return default
+
+
 class LLMMultiImageToPrompt:
 
-    DESCRIPTION = "接收图片列表或批次，将所有图片放进同一次请求里让 LLM 综合反推，只产出一条提示词。"
+    DESCRIPTION = "按 image_0、image_1… 的顺序接收多张图片（连上一张自动出现下一个接口），合并到同一次请求让 LLM 反推成一条提示词。"
 
     @classmethod
     def INPUT_TYPES(cls):
         return {
             "required": {
                 "llm": ("CAUSALTILE_LLM",),
-                "image": ("IMAGE",),
                 "system_prompt": ("STRING", {"multiline": True, "default": DEFAULT_MULTI_SYSTEM_PROMPT}),
                 "user_prompt": ("STRING", {"multiline": True, "default": DEFAULT_MULTI_USER_PROMPT}),
                 "max_side": ("INT", {"default": 1024, "min": 64, "max": 8192}),
                 "timeout": ("INT", {"default": 120, "min": 1, "max": 86400, "step": 1}),
             },
+            "optional": _DynamicImageInputs({
+                "image_0": ("IMAGE",),
+            }),
         }
 
     # 接收完整图片列表并在单次请求内合并反推成一条提示词
@@ -171,12 +191,22 @@ class LLMMultiImageToPrompt:
     FUNCTION = "run"
     CATEGORY = "CausalTile"
 
-    def run(self, llm, image, system_prompt, user_prompt, max_side, timeout=120):
+    def run(self, llm, system_prompt, user_prompt, max_side, timeout=120, **kwargs):
         base_url, api_key, model, extra_headers = _resolve_llm_config(llm)
 
-        images = flatten_images(image)
+        image_slots = []
+        for key, value in kwargs.items():
+            match = re.fullmatch(r"image_(\d+)", key)
+            if match:
+                image_slots.append((int(match.group(1)), value))
+        image_slots.sort(key=lambda item: item[0])
+
+        images = []
+        for _, value in image_slots:
+            images.extend(flatten_images(value))
+
         if not images:
-            raise RuntimeError("LLM Multi Image To Prompt：没有收到任何图片。")
+            raise RuntimeError("LLM Multi Image To Prompt：没有收到任何图片，请至少连接 image_0。")
 
         system_text = (first_or_single(system_prompt, "") or "").strip()
         user_text = (first_or_single(user_prompt, "") or "").strip() or DEFAULT_MULTI_USER_PROMPT
