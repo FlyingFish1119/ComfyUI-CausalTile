@@ -107,10 +107,13 @@ git clone https://github.com/FlyingFish1119/ComfyUI-CausalTile.git
 | `image` | `IMAGE` | 待重绘底图（需已放大到目标分辨率） |
 | `vae` | `VAE` | 仅用于读取像素到 Latent 的空间压缩倍数 |
 | `rows` / `columns` | `INT`，默认 `4` (`1~16`) | 网格切分的行数与列数 |
-| `overlap_ratio` | `FLOAT`，默认 `0.1` (`0.0~1.0`) | `paint_box` 向左、向上延伸的重叠比例，内部按压缩倍数向上对齐 |
+| `overlap_ratio` | `FLOAT`，默认 `0.2` (`0.0~1.0`) | `paint_box` 向左、向上延伸的重叠比例，内部按压缩倍数向上对齐 |
 | `view_factor` | `FLOAT`，默认 `2.0` (`1.0~4.0`) | `view_box` 相对 `paint_box` 向左、向上拉伸的视野倍数（触及画布边界截断到 `0`） |
+| `mark_box` | `view_box` / `paint_box` / `tile_box`，默认 `view_box` | （可选）`marked_images` 中实线方框标记的框类型 |
+| `mark_color` | `red` / `green` / `blue` / `yellow` / `cyan` / `magenta`，默认 `red` | （可选）`marked_images` 实线方框的颜色 |
+| `mark_width` | `INT`，默认 `0` (`0~64`) | （可选）方框线宽；`0` 表示按画布长边自适应 |
 
-**输出**：`tile_plan` (`CAUSAL_TILE_PLAN`)、`tile_images` (`IMAGE` 列表，行优先顺序)。
+**输出**：`tile_plan` (`CAUSAL_TILE_PLAN`)、`tile_images` (`IMAGE` 列表，行优先顺序)、`marked_images` (`IMAGE` 列表，按相同顺序在原图上画框标记对应分块)。
 
 ---
 

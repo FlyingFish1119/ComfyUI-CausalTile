@@ -20,6 +20,15 @@ except ImportError:
 ALIGN = 8
 MAX_SEED = 0xFFFFFFFFFFFFFFFF
 
+MARK_COLORS = {
+    "red": (1.0, 0.0, 0.0),
+    "green": (0.0, 1.0, 0.0),
+    "blue": (0.0, 0.4, 1.0),
+    "yellow": (1.0, 0.9, 0.0),
+    "cyan": (0.0, 1.0, 1.0),
+    "magenta": (1.0, 0.0, 1.0),
+}
+
 
 def align_up(value, align: int = ALIGN) -> int:
     v = int(value)
@@ -53,6 +62,36 @@ def pad_image(image: torch.Tensor, width: int, height: int) -> torch.Tensor:
     bchw = image.movedim(-1, 1)
     bchw = F.pad(bchw, (0, width - w, 0, height - h), mode="replicate")
     return bchw.movedim(1, -1)
+
+
+def draw_box_on_image(
+    image: torch.Tensor,
+    box: Tuple[int, int, int, int],
+    color: Tuple[float, float, float] = (1.0, 0.0, 0.0),
+    thickness: int = 0,
+) -> torch.Tensor:
+    """在图像副本上按 (x1, y1, x2, y2) 向内绘制实线方框；thickness=0 时按长边自适应。"""
+    marked = image.clone()
+    _, h, w, c = marked.shape
+    x1, y1, x2, y2 = (int(v) for v in box)
+    x1 = max(0, min(x1, w))
+    x2 = max(0, min(x2, w))
+    y1 = max(0, min(y1, h))
+    y2 = max(0, min(y2, h))
+    if x2 <= x1 or y2 <= y1:
+        return marked
+
+    t = int(thickness) if thickness and thickness > 0 else max(3, round(max(h, w) / 256))
+    t = max(1, min(t, x2 - x1, y2 - y1))
+    # 仅写入 RGB 前三通道，保留可能存在的 Alpha 通道
+    channels = min(3, c)
+    rgb = torch.tensor(color[:channels], dtype=marked.dtype, device=marked.device)
+
+    marked[:, y1:y1 + t, x1:x2, :channels] = rgb
+    marked[:, y2 - t:y2, x1:x2, :channels] = rgb
+    marked[:, y1:y2, x1:x1 + t, :channels] = rgb
+    marked[:, y1:y2, x2 - t:x2, :channels] = rgb
+    return marked
 
 
 
