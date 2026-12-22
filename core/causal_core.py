@@ -152,19 +152,18 @@ def plan_tiles(width: int,
             gy1 = by1 if r == 0 else max(0, by1 - overlap_y)
             gx2, gy2 = bx2, by2
 
-            gw, gh = gx2 - gx1, gy2 - gy1
-
-            # 视野框只向左上扩上下文，右下与基础块对齐
+            # 视野框按基础块乘 view_factor 只向左上扩上下文，右下与基础块对齐；
+            # min(gx1/gy1, ...) 兜底保证即使 view_factor < 1 + overlap_ratio 也不会裁掉重绘区
             if c == 0:
                 yx1 = gx1
             else:
-                target_w = int(round(gw * view_factor))
-                yx1 = align_down(max(0, gx2 - target_w), align)
+                target_w = int(round(bw * view_factor))
+                yx1 = min(gx1, align_down(max(0, bx2 - target_w), align))
             if r == 0:
                 yy1 = gy1
             else:
-                target_h = int(round(gh * view_factor))
-                yy1 = align_down(max(0, gy2 - target_h), align)
+                target_h = int(round(bh * view_factor))
+                yy1 = min(gy1, align_down(max(0, by2 - target_h), align))
             yx2, yy2 = gx2, gy2
 
             tiles.append(CausalTile(
