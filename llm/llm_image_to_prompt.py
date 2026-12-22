@@ -88,6 +88,7 @@ class LLMImageToPrompt:
             "optional": {
                 "image": ("IMAGE",),
                 "max_workers": ("INT", {"default": 4, "min": 1, "max": 1024, "step": 1}),
+                "enable_thinking": ("BOOLEAN", {"default": False}),
             },
         }
 
@@ -99,7 +100,10 @@ class LLMImageToPrompt:
     FUNCTION = "run"
     CATEGORY = "CausalTile"
 
-    def run(self, llm, system_prompt, user_prompt, max_side, timeout=120, image=None, max_workers=4):
+    def run(
+        self, llm, system_prompt, user_prompt, max_side, timeout=120,
+        image=None, max_workers=4, enable_thinking=False,
+    ):
         base_url, api_key, model, extra_headers = _resolve_llm_config(llm)
 
         images = flatten_images(image)
@@ -107,6 +111,8 @@ class LLMImageToPrompt:
         user_text = (first_or_single(user_prompt, "") or "").strip() or DEFAULT_USER_PROMPT
         max_side = int(first_or_single(max_side, 1024) or 0)
         timeout = int(first_or_single(timeout, 120) or 120)
+        enable_thinking = bool(first_or_single(enable_thinking, False))
+        thinking_label = "开" if enable_thinking else "关"
 
         if not images:
             messages = []
@@ -118,12 +124,14 @@ class LLMImageToPrompt:
                 text = chat_completion(
                     base_url, api_key, model, messages,
                     timeout=timeout, extra_headers=extra_headers,
+                    enable_thinking=enable_thinking,
                 )
             except Exception as exc:
                 raise RuntimeError(f"纯文本请求失败：{exc}") from exc
             prompt = strip_code_fence(text)
             print(
-                f"[CausalTile] LLM 纯文本请求完成：超时 {timeout}s，耗时 {time.time() - started:.1f}s"
+                f"[CausalTile] LLM 纯文本请求完成：思考{thinking_label}，"
+                f"超时 {timeout}s，耗时 {time.time() - started:.1f}s"
             )
             return ([prompt],)
 
@@ -146,6 +154,7 @@ class LLMImageToPrompt:
                 text = chat_completion(
                     base_url, api_key, model, messages,
                     timeout=timeout, extra_headers=extra_headers,
+                    enable_thinking=enable_thinking,
                 )
             except Exception as exc:
                 raise RuntimeError(f"第 {index + 1}/{len(images)} 张图反推失败：{exc}") from exc
@@ -160,7 +169,7 @@ class LLMImageToPrompt:
 
         print(
             f"[CausalTile] LLM 反推完成：{len(images)} 张图，并发 {workers}，"
-            f"单请求超时 {timeout}s，耗时 {time.time() - started:.1f}s"
+            f"思考{thinking_label}，单请求超时 {timeout}s，耗时 {time.time() - started:.1f}s"
         )
         return (prompts,)
 
@@ -197,6 +206,7 @@ class LLMMultiImageToPrompt:
                 "timeout": ("INT", {"default": 120, "min": 1, "max": 86400, "step": 1}),
             },
             "optional": _DynamicImageInputs({
+                "enable_thinking": ("BOOLEAN", {"default": False}),
                 "image_0": ("IMAGE",),
             }),
         }
@@ -208,7 +218,7 @@ class LLMMultiImageToPrompt:
     FUNCTION = "run"
     CATEGORY = "CausalTile"
 
-    def run(self, llm, system_prompt, user_prompt, max_side, timeout=120, **kwargs):
+    def run(self, llm, system_prompt, user_prompt, max_side, timeout=120, enable_thinking=False, **kwargs):
         base_url, api_key, model, extra_headers = _resolve_llm_config(llm)
 
         image_slots = []
@@ -226,6 +236,8 @@ class LLMMultiImageToPrompt:
         user_text = (first_or_single(user_prompt, "") or "").strip() or DEFAULT_MULTI_USER_PROMPT
         max_side = int(first_or_single(max_side, 1024) or 0)
         timeout = int(first_or_single(timeout, 120) or 120)
+        enable_thinking = bool(first_or_single(enable_thinking, False))
+        thinking_label = "开" if enable_thinking else "关"
 
         if images:
             content = [{"type": "text", "text": user_text}]
@@ -249,6 +261,7 @@ class LLMMultiImageToPrompt:
             text = chat_completion(
                 base_url, api_key, model, messages,
                 timeout=timeout, extra_headers=extra_headers,
+                enable_thinking=enable_thinking,
             )
         except Exception as exc:
             if images:
@@ -259,10 +272,11 @@ class LLMMultiImageToPrompt:
         if images:
             print(
                 f"[CausalTile] LLM 多图联合反推完成：共 {len(images)} 张图，"
-                f"超时 {timeout}s，耗时 {time.time() - started:.1f}s"
+                f"思考{thinking_label}，超时 {timeout}s，耗时 {time.time() - started:.1f}s"
             )
         else:
             print(
-                f"[CausalTile] LLM 纯文本请求完成：超时 {timeout}s，耗时 {time.time() - started:.1f}s"
+                f"[CausalTile] LLM 纯文本请求完成：思考{thinking_label}，"
+                f"超时 {timeout}s，耗时 {time.time() - started:.1f}s"
             )
         return (prompt,)

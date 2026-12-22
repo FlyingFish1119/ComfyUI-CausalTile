@@ -22,6 +22,16 @@ NO_THINKING_VARIANTS = (
     {},
 )
 
+# 开启思考的字段，三级降级依次尝试：
+#   1. 智谱 GLM 的写法 thinking.type=enabled
+#   2. Qwen 系的写法 enable_thinking=true
+#   3. 什么都不带，退回纯标准请求（由模型默认行为决定）
+THINKING_VARIANTS = (
+    {"thinking": {"type": "enabled"}},
+    {"enable_thinking": True},
+    {},
+)
+
 TIMEOUT = 120
 
 
@@ -118,12 +128,15 @@ def image_to_data_url(image, max_side):
     return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
-def chat_completion(base_url, api_key, model, messages, timeout=TIMEOUT, extra_headers=None):
-    """POST {base_url}/chat/completions，返回首条回复文本。关思考字段按三级降级重试。"""
+def chat_completion(
+    base_url, api_key, model, messages, timeout=TIMEOUT, extra_headers=None, enable_thinking=False
+):
+    """POST {base_url}/chat/completions，返回首条回复文本。思考开关字段按三级降级重试。"""
     url = f"{_base(base_url)}/chat/completions"
     headers = _headers(api_key, extra_headers)
+    variants = THINKING_VARIANTS if enable_thinking else NO_THINKING_VARIANTS
 
-    for extra in NO_THINKING_VARIANTS:
+    for extra in variants:
         payload = {"model": model, "messages": messages}
         payload.update(extra)
         resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
