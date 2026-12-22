@@ -26,7 +26,7 @@ class CausalTileRecommendGrid:
         return {
             "required": {
                 "image": ("IMAGE",),
-                "resolution": ("INT", {"default": 1024, "min": 1, "max": 16384, "step": 8}),
+                "resolution": ("INT", {"default": 1024, "min": 8, "max": 16384, "step": 8}),
                 "view_factor": ("FLOAT", {"default": 2.0, "min": 1.0, "max": 4.0, "step": 0.1}),
             },
         }
