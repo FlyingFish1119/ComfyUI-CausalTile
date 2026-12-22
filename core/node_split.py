@@ -19,7 +19,7 @@ class CausalTileSplit:
                 "rows": ("INT", {"default": 4, "min": 1, "max": 256, "step": 1}),
                 "columns": ("INT", {"default": 4, "min": 1, "max": 256, "step": 1}),
                 "overlap_ratio": ("FLOAT", {"default": 0.1, "min": 0.0, "max": 1.0, "step": 0.01}),
-                "view_factor": ("FLOAT", {"default": 2.0, "min": 1.0, "max": 4.0, "step": 0.1}),
+                "view_factor": ("FLOAT", {"default": 2.5, "min": 1.0, "max": 4.0, "step": 0.1}),
             },
             "optional": {
                 "mark_box": (["view_box", "paint_box", "tile_box"], {"default": "view_box"}),
