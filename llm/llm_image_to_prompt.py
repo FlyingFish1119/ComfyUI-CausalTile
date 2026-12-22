@@ -73,20 +73,20 @@ def flatten_images(value):
 
 class LLMImageToPrompt:
 
-    DESCRIPTION = "把图片交给 LLM 反推成提示词文本；一次收到多张图时并发请求，返回顺序与输入一致。"
+    DESCRIPTION = "把图片交给 LLM 反推成提示词文本；一次收到多张图时并发请求，返回顺序与输入一致；不传图片时按纯文本请求。"
 
     @classmethod
     def INPUT_TYPES(cls):
         return {
             "required": {
                 "llm": ("CAUSALTILE_LLM",),
-                "image": ("IMAGE",),
                 "system_prompt": ("STRING", {"multiline": True, "default": DEFAULT_SYSTEM_PROMPT}),
                 "user_prompt": ("STRING", {"multiline": True, "default": DEFAULT_USER_PROMPT}),
                 "max_side": ("INT", {"default": 1024, "min": 64, "max": 8192}),
                 "timeout": ("INT", {"default": 120, "min": 1, "max": 86400, "step": 1}),
             },
             "optional": {
+                "image": ("IMAGE",),
                 "max_workers": ("INT", {"default": 4, "min": 1, "max": 1024, "step": 1}),
             },
         }
@@ -99,17 +99,34 @@ class LLMImageToPrompt:
     FUNCTION = "run"
     CATEGORY = "CausalTile"
 
-    def run(self, llm, image, system_prompt, user_prompt, max_side, timeout=120, max_workers=4):
+    def run(self, llm, system_prompt, user_prompt, max_side, timeout=120, image=None, max_workers=4):
         base_url, api_key, model, extra_headers = _resolve_llm_config(llm)
 
         images = flatten_images(image)
-        if not images:
-            raise RuntimeError("LLM Image To Prompt：没有收到任何图片。")
-
         system_text = (first_or_single(system_prompt, "") or "").strip()
         user_text = (first_or_single(user_prompt, "") or "").strip() or DEFAULT_USER_PROMPT
         max_side = int(first_or_single(max_side, 1024) or 0)
         timeout = int(first_or_single(timeout, 120) or 120)
+
+        if not images:
+            messages = []
+            if system_text:
+                messages.append({"role": "system", "content": system_text})
+            messages.append({"role": "user", "content": user_text})
+            started = time.time()
+            try:
+                text = chat_completion(
+                    base_url, api_key, model, messages,
+                    timeout=timeout, extra_headers=extra_headers,
+                )
+            except Exception as exc:
+                raise RuntimeError(f"纯文本请求失败：{exc}") from exc
+            prompt = strip_code_fence(text)
+            print(
+                f"[CausalTile] LLM 纯文本请求完成：超时 {timeout}s，耗时 {time.time() - started:.1f}s"
+            )
+            return ([prompt],)
+
         workers = max(1, min(int(first_or_single(max_workers, 4) or 1), len(images)))
 
         def one(index):
@@ -167,7 +184,7 @@ class _DynamicImageInputs(dict):
 
 class LLMMultiImageToPrompt:
 
-    DESCRIPTION = "按 image_0、image_1… 的顺序接收多张图片（连上一张自动出现下一个接口），合并到同一次请求让 LLM 反推成一条提示词。"
+    DESCRIPTION = "按 image_0、image_1… 的顺序接收多张图片（连上一张自动出现下一个接口），合并到同一次请求让 LLM 反推成一条提示词；不传图片时按纯文本请求。"
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -205,22 +222,22 @@ class LLMMultiImageToPrompt:
         for _, value in image_slots:
             images.extend(flatten_images(value))
 
-        if not images:
-            raise RuntimeError("LLM Multi Image To Prompt：没有收到任何图片，请至少连接 image_0。")
-
         system_text = (first_or_single(system_prompt, "") or "").strip()
         user_text = (first_or_single(user_prompt, "") or "").strip() or DEFAULT_MULTI_USER_PROMPT
         max_side = int(first_or_single(max_side, 1024) or 0)
         timeout = int(first_or_single(timeout, 120) or 120)
 
-        content = [{"type": "text", "text": user_text}]
-        for item in images:
-            content.append(
-                {
-                    "type": "image_url",
-                    "image_url": {"url": image_to_data_url(item, max_side)},
-                }
-            )
+        if images:
+            content = [{"type": "text", "text": user_text}]
+            for item in images:
+                content.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": image_to_data_url(item, max_side)},
+                    }
+                )
+        else:
+            content = user_text
 
         messages = []
         if system_text:
@@ -234,11 +251,18 @@ class LLMMultiImageToPrompt:
                 timeout=timeout, extra_headers=extra_headers,
             )
         except Exception as exc:
-            raise RuntimeError(f"多图联合反推失败（共 {len(images)} 张图）：{exc}") from exc
+            if images:
+                raise RuntimeError(f"多图联合反推失败（共 {len(images)} 张图）：{exc}") from exc
+            raise RuntimeError(f"纯文本请求失败：{exc}") from exc
 
         prompt = strip_code_fence(text)
-        print(
-            f"[CausalTile] LLM 多图联合反推完成：共 {len(images)} 张图，"
-            f"超时 {timeout}s，耗时 {time.time() - started:.1f}s"
-        )
+        if images:
+            print(
+                f"[CausalTile] LLM 多图联合反推完成：共 {len(images)} 张图，"
+                f"超时 {timeout}s，耗时 {time.time() - started:.1f}s"
+            )
+        else:
+            print(
+                f"[CausalTile] LLM 纯文本请求完成：超时 {timeout}s，耗时 {time.time() - started:.1f}s"
+            )
         return (prompt,)
