@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import time
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Tuple
@@ -39,10 +40,10 @@ def align_down(value, align: int = ALIGN) -> int:
     return (int(value) // align) * align
 
 
-def first_or_single(value):
+def first_or_single(value, default=None):
     if isinstance(value, (list, tuple)):
-        return value[0]
-    return value
+        return value[0] if value else default
+    return default if value is None else value
 
 
 def pad_canvas_size(width: int, height: int, columns: int, rows: int,
@@ -339,6 +340,112 @@ def sample_latent(model,
     )
 
 
+def sample_latent_custom(model,
+                         positive,
+                         negative,
+                         latent: dict,
+                         noise_seed: int,
+                         cfg: float,
+                         sampler,
+                         sigmas: torch.Tensor,
+                         add_noise: bool = True) -> torch.Tensor:
+    samples = latent["samples"]
+    noise_mask = latent.get("noise_mask")
+    if noise_mask is not None:
+        noise_mask = noise_mask.to(device=samples.device, dtype=samples.dtype)
+
+    seed_val = int(noise_seed) & MAX_SEED
+    if not add_noise:
+        empty_fn = getattr(comfy.sample, "prepare_empty_noise", None)
+        noise = empty_fn(samples) if callable(empty_fn) else torch.zeros_like(samples, device="cpu")
+    else:
+        noise = comfy.sample.prepare_noise(samples, seed_val, None)
+
+    callback = None
+    total_steps = max(0, int(sigmas.shape[-1]) - 1)
+    if latent_preview is not None and total_steps > 0:
+        callback = latent_preview.prepare_callback(model, total_steps)
+
+    return comfy.sample.sample_custom(
+        model,
+        noise,
+        float(cfg),
+        sampler,
+        sigmas,
+        positive,
+        negative,
+        samples,
+        noise_mask=noise_mask,
+        callback=callback,
+        seed=seed_val,
+    )
+
+
+def _expand_per_tile(items, total: int, name: str) -> Tuple[List[object], bool]:
+    """将单值或列表校验并展开到分块数：长度 1 时全块复用，等于分块数时逐块对应，否则立即报错。"""
+    if isinstance(items, (list, tuple)):
+        seq = list(items)
+    else:
+        seq = [items]
+
+    if len(seq) == 1:
+        return seq * total, True
+    if len(seq) == total:
+        return seq, False
+    raise ValueError(
+        f"CausalTileDetailerCustomAdvanced: {name} 数量 {len(seq)} 与分块数 {total} 不匹配，"
+        f"请让列表长度等于分块数，或只传 1 个"
+    )
+
+
+def _offset_noise_seed(noise, offset: int):
+    """浅拷贝 NOISE 对象并对整数 seed 做偏移；不修改外部原对象，无整数 seed 时原样返回。"""
+    base_seed = getattr(noise, "seed", None)
+    if not isinstance(base_seed, int):
+        return noise, base_seed
+    tile_seed = (base_seed + int(offset)) & MAX_SEED
+    if offset == 0:
+        return noise, tile_seed
+    try:
+        cloned = copy.copy(noise)
+        cloned.seed = tile_seed
+        return cloned, tile_seed
+    except Exception:
+        return noise, tile_seed
+
+
+def sample_latent_custom_advanced(guider,
+                                  noise,
+                                  sampler,
+                                  sigmas: torch.Tensor,
+                                  latent: dict,
+                                  seed=None) -> torch.Tensor:
+    samples = latent["samples"]
+    noise_mask = latent.get("noise_mask")
+    if noise_mask is not None:
+        noise_mask = noise_mask.to(device=samples.device, dtype=samples.dtype)
+
+    noise_tensor = noise.generate_noise(latent)
+
+    callback = None
+    total_steps = max(0, int(sigmas.shape[-1]) - 1)
+    model_patcher = getattr(guider, "model_patcher", None)
+    if latent_preview is not None and total_steps > 0 and model_patcher is not None:
+        callback = latent_preview.prepare_callback(model_patcher, total_steps)
+
+    seed_val = getattr(noise, "seed", None) if seed is None else seed
+    return guider.sample(
+        noise_tensor,
+        samples,
+        sampler,
+        sigmas,
+        denoise_mask=noise_mask,
+        callback=callback,
+        disable_pbar=False,
+        seed=seed_val,
+    )
+
+
 def pad_latent_hw(latent: torch.Tensor, pad_right: int, pad_bottom: int) -> torch.Tensor:
     """在右、下补边。
 
@@ -417,13 +524,18 @@ def _run_causal_loop(latent_canvas: torch.Tensor,
         # [1, h, w] 补到能和任意维度的 latent 广播
         return mask.reshape((1,) * (latent_rank - 2) + tuple(mask.shape[-2:]))
 
-    # 循环前集中编码全部去重提示词，避免文本编码器与扩散模型在采样期间反复切换显存
-    negative = encode_text(clip, negative_prompt or "")
-    cond_cache = {}
-    for tile in plan.tiles:
-        key = tile.prompt or ""
-        if key not in cond_cache:
-            cond_cache[key] = encode_text(clip, key)
+    # 循环前集中编码全部去重提示词，避免文本编码器与扩散模型在采样期间反复切换显存；
+    # 外部直接提供 GUIDER 时 clip 为 None，跳过文本编码
+    if clip is not None:
+        negative = encode_text(clip, negative_prompt or "")
+        cond_cache = {}
+        for tile in plan.tiles:
+            key = tile.prompt or ""
+            if key not in cond_cache:
+                cond_cache[key] = encode_text(clip, key)
+    else:
+        negative = None
+        cond_cache = None
 
     for tile in plan.tiles:
         tile_started = time.perf_counter()
@@ -442,7 +554,7 @@ def _run_causal_loop(latent_canvas: torch.Tensor,
             ),
         }
 
-        pos = cond_cache[tile.prompt or ""]
+        pos = cond_cache[tile.prompt or ""] if cond_cache is not None else None
         sampled, sample_desc = sample_tile_fn(tile, latent, pos, negative)
 
         base = crop(latent_canvas, lx1, ly1, lx2, ly2)
@@ -569,6 +681,126 @@ def run_causal_detail_advanced(latent_canvas: torch.Tensor,
         plan=plan,
         clip=clip,
         negative_prompt=negative_prompt,
+        feather=feather,
+        noise_mask_feather=noise_mask_feather,
+        sample_tile_fn=_sample_tile,
+    )
+
+
+def run_causal_detail_custom(latent_canvas: torch.Tensor,
+                             plan: CausalTilePlan,
+                             model,
+                             clip,
+                             negative_prompt,
+                             add_noise,
+                             noise_seed: int,
+                             cfg: float,
+                             sampler,
+                             sigmas: torch.Tensor,
+                             feather: int,
+                             noise_mask_feather: int,
+                             first_sigmas: Optional[torch.Tensor] = None,
+                             edge_sigmas: Optional[torch.Tensor] = None) -> torch.Tensor:
+    """按行优先顺序逐块采样（SamplerCustom），接入外部 SAMPLER 与 SIGMAS，可选为首块/边缘块单独指定 sigmas。"""
+    do_add_noise = (add_noise != "disable") if isinstance(add_noise, str) else bool(add_noise)
+
+    def _sample_tile(tile: CausalTile, latent: dict, pos, negative):
+        # 首块无上下文、首行首列只有半边上下文，各自可用独立的 sigmas
+        if tile.index == 0:
+            tile_sigmas = first_sigmas if first_sigmas is not None else sigmas
+        elif tile.row == 0 or tile.col == 0:
+            tile_sigmas = edge_sigmas if edge_sigmas is not None else sigmas
+        else:
+            tile_sigmas = sigmas
+
+        n = int(tile_sigmas.shape[-1])
+        if n > 0:
+            desc = f"{max(0, n - 1)} 步 (sigma {float(tile_sigmas[0]):.3f}->{float(tile_sigmas[-1]):.3f})"
+        else:
+            desc = "0 步 (空 sigmas)"
+
+        # 防止第三方自定义 sampler 就地修改 sigmas，导致后续块读到被改写的值
+        sampled = sample_latent_custom(
+            model=model,
+            positive=pos,
+            negative=negative,
+            latent=latent,
+            noise_seed=int(noise_seed) + tile.index,
+            cfg=cfg,
+            sampler=sampler,
+            sigmas=tile_sigmas.clone(),
+            add_noise=do_add_noise,
+        )
+        return sampled, desc
+
+    return _run_causal_loop(
+        latent_canvas=latent_canvas,
+        plan=plan,
+        clip=clip,
+        negative_prompt=negative_prompt,
+        feather=feather,
+        noise_mask_feather=noise_mask_feather,
+        sample_tile_fn=_sample_tile,
+    )
+
+
+def run_causal_detail_custom_advanced(latent_canvas: torch.Tensor,
+                                      plan: CausalTilePlan,
+                                      noise,
+                                      guider,
+                                      sampler,
+                                      sigmas,
+                                      feather: int,
+                                      noise_mask_feather: int,
+                                      first_sigmas: Optional[torch.Tensor] = None,
+                                      edge_sigmas: Optional[torch.Tensor] = None) -> torch.Tensor:
+    """按行优先顺序逐块采样（SamplerCustomAdvanced），支持 GUIDER/NOISE/SAMPLER/SIGMAS 单值复用或逐块列表。"""
+    total_tiles = len(plan.tiles)
+    # 采样开始前一次性核对全部列表长度，避免跑到半途才报数量不匹配
+    guider_list, _ = _expand_per_tile(guider, total_tiles, "guider")
+    noise_list, noise_is_shared = _expand_per_tile(noise, total_tiles, "noise")
+    sampler_list, _ = _expand_per_tile(sampler, total_tiles, "sampler")
+    sigmas_list, _ = _expand_per_tile(sigmas, total_tiles, "sigmas")
+
+    def _sample_tile(tile: CausalTile, latent: dict, _pos, _negative):
+        base_sigmas = sigmas_list[tile.index]
+        if tile.index == 0:
+            tile_sigmas = first_sigmas if first_sigmas is not None else base_sigmas
+        elif tile.row == 0 or tile.col == 0:
+            tile_sigmas = edge_sigmas if edge_sigmas is not None else base_sigmas
+        else:
+            tile_sigmas = base_sigmas
+
+        tile_guider = guider_list[tile.index]
+        tile_sampler = sampler_list[tile.index]
+        raw_noise = noise_list[tile.index]
+        if noise_is_shared:
+            tile_noise, tile_seed = _offset_noise_seed(raw_noise, tile.index)
+        else:
+            tile_noise = raw_noise
+            tile_seed = getattr(raw_noise, "seed", None)
+
+        n = int(tile_sigmas.shape[-1])
+        if n > 0:
+            desc = f"{max(0, n - 1)} 步 (sigma {float(tile_sigmas[0]):.3f}->{float(tile_sigmas[-1]):.3f})"
+        else:
+            desc = "0 步 (空 sigmas)"
+
+        sampled = sample_latent_custom_advanced(
+            guider=tile_guider,
+            noise=tile_noise,
+            sampler=tile_sampler,
+            sigmas=tile_sigmas.clone(),
+            latent=latent,
+            seed=tile_seed,
+        )
+        return sampled, desc
+
+    return _run_causal_loop(
+        latent_canvas=latent_canvas,
+        plan=plan,
+        clip=None,
+        negative_prompt=None,
         feather=feather,
         noise_mask_feather=noise_mask_feather,
         sample_tile_fn=_sample_tile,

@@ -1,4 +1,9 @@
-from .core.node_detailer import CausalTileDetailer, CausalTileDetailerAdvanced
+from .core.node_detailer import (
+    CausalTileDetailer,
+    CausalTileDetailerAdvanced,
+    CausalTileDetailerCustom,
+    CausalTileDetailerCustomAdvanced,
+)
 from .core.node_prompt import CausalTilePrompt
 from .core.node_recommend_grid import CausalTileRecommendGrid
 from .core.node_split import CausalTileSplit
@@ -12,6 +17,8 @@ NODE_CLASS_MAPPINGS = {
     "CausalTilePrompt": CausalTilePrompt,
     "CausalTileDetailer": CausalTileDetailer,
     "CausalTileDetailerAdvanced": CausalTileDetailerAdvanced,
+    "CausalTileDetailerCustom": CausalTileDetailerCustom,
+    "CausalTileDetailerCustomAdvanced": CausalTileDetailerCustomAdvanced,
     "LLMModelLoader": LLMModelLoader,
     "LLMImageToPrompt": LLMImageToPrompt,
     "LLMMultiImageToPrompt": LLMMultiImageToPrompt,
@@ -23,6 +30,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "CausalTilePrompt": "CausalTile 设置提示词",
     "CausalTileDetailer": "CausalTile 分块重绘",
     "CausalTileDetailerAdvanced": "CausalTile 分块重绘（高级）",
+    "CausalTileDetailerCustom": "CausalTile 分块重绘（自定义）",
+    "CausalTileDetailerCustomAdvanced": "CausalTile 分块重绘（自定义高级）",
     "LLMModelLoader": "LLM Model Loader",
     "LLMImageToPrompt": "LLM Image To Prompt",
     "LLMMultiImageToPrompt": "LLM Multi Image To Prompt",

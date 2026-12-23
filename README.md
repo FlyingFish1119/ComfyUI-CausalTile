@@ -167,6 +167,42 @@ git clone https://github.com/FlyingFish1119/ComfyUI-CausalTile.git
 
 ---
 
+### 5. `CausalTile 分块重绘（自定义）` (`CausalTileDetailerCustom`)
+
+基于 ComfyUI `SamplerCustom` 的逐块重绘节点。切块顺序、视野裁剪、提示词缓存与单向羽化贴回与前两版一致，采样器与噪声表改为从外部直接接入 `SAMPLER` 与 `SIGMAS`，方便搭配第三方自定义采样器（如 Clownshark / RES4LYF）、自定义调度器与 `SplitSigmas` 等节点使用。
+
+| 参数 | 类型 / 默认值 | 说明 |
+| --- | --- | --- |
+| `add_noise` | `BOOLEAN`，默认 `True` | 是否给当前块注入随机噪声；接在带残余噪声的 Latent 后面时设为 `False` |
+| `noise_seed` | `INT`，默认 `0` | 基础随机种子，第 `k` 块实际使用 `noise_seed + k` |
+| `cfg` | `FLOAT`，默认 `8.0` | CFG 引导强度 |
+| `sampler` | `SAMPLER` | 外部传入的自定义采样器对象（如 `KSamplerSelect` 或第三方采样器节点输出） |
+| `sigmas` | `SIGMAS` | 内部块（`row > 0` 且 `col > 0`）使用的噪声调度表 |
+| `first_sigmas` | `SIGMAS`（可选） | 首块 `(0, 0)` 专用噪声调度表；不连时跟随 `sigmas` |
+| `edge_sigmas` | `SIGMAS`（可选） | 首行、首列边缘块专用噪声调度表；不连时跟随 `sigmas` |
+
+其余参数（`latent`、`tile_plan`、`model`、`clip`、`negative_prompt`、`feather`、`noise_mask_feather`）和基础版完全相同。
+
+---
+
+### 6. `CausalTile 分块重绘（自定义高级）` (`CausalTileDetailerCustomAdvanced`)
+
+基于 ComfyUI `SamplerCustomAdvanced` 的逐块重绘节点。节点本身不绑定 `model` / `clip` / `cfg`，而是直接接收外部构造好的 `GUIDER`（以及 `NOISE`、`SAMPLER`、`SIGMAS`）：**传 1 个就全图复用，传与分块数相等的列表就按行优先逐块一一对应**，完全不关心外部引导器如何构造（如 `BasicGuider`、`CFGGuider`、`DualCFGGuider`、`PerpNegGuider` 或任意第三方 Guider 插件）。执行前会一次性校验各列表长度，不匹配时立即报错，不会采到中途才中断。
+
+| 参数 | 类型 / 默认值 | 说明 |
+| --- | --- | --- |
+| `latent` | `LATENT` | 外部编码好的底图 Latent |
+| `tile_plan` | `CAUSAL_TILE_PLAN` | 来自 `CausalTile 拆图`（无需经过设置提示词） |
+| `noise` | `NOISE` | 支持单个（复用时对副本自动做 `seed + k` 偏移，不改动原对象）或与分块数等长的 `NOISE` 列表（逐块原样使用） |
+| `guider` | `GUIDER` | 支持单个（全图复用）或与分块数等长的 `GUIDER` 列表（按行优先每块一个） |
+| `sampler` | `SAMPLER` | 外部自定义采样器对象（支持单个或与分块数等长的列表） |
+| `sigmas` | `SIGMAS` | 内部块（`row > 0` 且 `col > 0`）使用的噪声调度表（支持单个或与分块数等长的列表） |
+| `first_sigmas` | `SIGMAS`（可选） | 首块 `(0, 0)` 专用噪声调度表；不连时跟随 `sigmas` |
+| `edge_sigmas` | `SIGMAS`（可选） | 首行、首列边缘块专用噪声调度表；不连时跟随 `sigmas` |
+| `feather` / `noise_mask_feather` | `INT`，默认 `16` | 单向羽化贴回宽度与 `noise_mask` 羽化宽度 |
+
+---
+
 ### 附：LLM 局部提示词反推节点
 
 仓库里顺带配了两个可选辅助节点（用法见 `workflow/CausalTile.json`）：
