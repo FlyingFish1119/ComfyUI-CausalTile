@@ -417,15 +417,13 @@ def _run_causal_loop(latent_canvas: torch.Tensor,
         # [1, h, w] 补到能和任意维度的 latent 广播
         return mask.reshape((1,) * (latent_rank - 2) + tuple(mask.shape[-2:]))
 
+    # 循环前集中编码全部去重提示词，避免文本编码器与扩散模型在采样期间反复切换显存
+    negative = encode_text(clip, negative_prompt or "")
     cond_cache = {}
-
-    def _positive(text):
-        key = text or ""
+    for tile in plan.tiles:
+        key = tile.prompt or ""
         if key not in cond_cache:
             cond_cache[key] = encode_text(clip, key)
-        return cond_cache[key]
-
-    negative = encode_text(clip, negative_prompt or "")
 
     for tile in plan.tiles:
         tile_started = time.perf_counter()
@@ -444,7 +442,7 @@ def _run_causal_loop(latent_canvas: torch.Tensor,
             ),
         }
 
-        pos = _positive(tile.prompt)
+        pos = cond_cache[tile.prompt or ""]
         sampled, sample_desc = sample_tile_fn(tile, latent, pos, negative)
 
         base = crop(latent_canvas, lx1, ly1, lx2, ly2)
